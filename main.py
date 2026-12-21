@@ -1,5 +1,5 @@
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Header
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 from typing import List, Optional
 from pathlib import Path
@@ -7,6 +7,8 @@ from uuid import uuid4
 from datetime import datetime
 import json
 import tempfile
+import os, hmac, re, tarfile, hashlib, urllib.request, shutil
+from render_idempotente import Renderer
 
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
@@ -20,6 +22,24 @@ PLANTILLA_PATH = ROOT / "PLANTILLA" / "PLANTILLA_BOLADO_DEFINITIVA_IMPRIMIR.pdf"
 COORD_PATH = ROOT / "COORDENADAS" / "coordenadas_bolado_v3.json"
 OUTPUT_DIR = ROOT / "tmp_pdfs"
 OUTPUT_DIR.mkdir(exist_ok=True)
+CENTRAL_ROOT = Path(os.getenv("BOLADO_PDF_ROOT", "/datos/pdfs"))
+CENTRAL_REQUIRED = os.getenv("BOLADO_CENTRAL_REQUIRED") == "1"
+
+def central_auth(authorization):
+    secret = os.getenv("BOLADO_RENDER_SECRET", "")
+    if len(secret) < 48 or not hmac.compare_digest(authorization or "", "Bearer " + secret):
+        raise HTTPException(status_code=403, detail="Emisión autorizada exclusivamente por el registro central")
+
+def central_renderer():
+    # Fallo cerrado: el directorio debe estar debajo de un volumen realmente montado.
+    if not os.path.ismount(CENTRAL_ROOT.parent):
+        raise HTTPException(status_code=503, detail="Almacenamiento persistente no disponible")
+    return Renderer(CENTRAL_ROOT)
+
+def legacy_gate():
+    if CENTRAL_REQUIRED:
+        raise HTTPException(status_code=409, detail="Emisión central obligatoria: utilice BOLADO360 autenticado")
+
 
 
 app = FastAPI(
@@ -171,6 +191,7 @@ def health():
 
 @app.post("/generar-pdf")
 def generar_pdf(pedido: PedidoPDF):
+    legacy_gate()
     filename = f"pedido_{uuid4().hex}.pdf"
     output_path = OUTPUT_DIR / filename
 
@@ -185,6 +206,7 @@ def generar_pdf(pedido: PedidoPDF):
 
 @app.post("/generar-pdf-link")
 def generar_pdf_link(pedido: PedidoPDF):
+    legacy_gate()
     filename = f"pedido_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:8]}.pdf"
     output_path = OUTPUT_DIR / filename
 
@@ -198,6 +220,7 @@ def generar_pdf_link(pedido: PedidoPDF):
 
 @app.post("/generar-lote-pdf-link")
 def generar_lote_pdf_link(lote_pdf: LotePDF):
+    legacy_gate()
 
     if not lote_pdf.pedidos:
         raise HTTPException(
@@ -257,9 +280,21 @@ def generar_lote_pdf_link(lote_pdf: LotePDF):
 @app.get("/descargar/{filename}")
 def descargar(filename: str):
     safe_name = Path(filename).name
-    file_path = OUTPUT_DIR / safe_name
+    if safe_name != filename or not safe_name.endswith(".pdf"):
+        raise HTTPException(status_code=404, detail="Archivo no encontrado")
+    durable = CENTRAL_ROOT / safe_name
+    file_path = durable if durable.is_file() else OUTPUT_DIR / safe_name
 
     if not file_path.exists():
+        archive = CENTRAL_ROOT.parent / 'historico.tar.xz'
+        if archive.is_file():
+            with tarfile.open(archive, 'r:xz') as t:
+                try: member = t.getmember(safe_name)
+                except KeyError: member = None
+                if member and member.isfile() and member.size <= 60*1024*1024:
+                    f = t.extractfile(member)
+                    if f is not None:
+                        return Response(f.read(), media_type='application/pdf', headers={'Content-Disposition': f'attachment; filename="{safe_name}"'})
         raise HTTPException(status_code=404, detail="Archivo no encontrado")
 
     return FileResponse(
@@ -267,3 +302,48 @@ def descargar(filename: str):
         media_type="application/pdf",
         filename=safe_name
     )
+
+
+@app.get("/central/health")
+def central_health(authorization: Optional[str] = Header(default=None)):
+    central_auth(authorization)
+    central_renderer()
+    return {"ok": True, "plantilla": PLANTILLA_PATH.is_file(), "coordenadas": COORD_PATH.is_file(), "persistente": True, "central_obligatoria": CENTRAL_REQUIRED}
+
+@app.get("/central/emision/{key}")
+def central_status(key: str, authorization: Optional[str] = Header(default=None)):
+    central_auth(authorization)
+    if not re.fullmatch(r"[a-f0-9]{48}", key):
+        raise HTTPException(status_code=400, detail="Clave inválida")
+    return central_renderer().consultar(key)
+
+@app.post("/central/emision/{key}")
+def central_emit(key: str, pedido: PedidoPDF, authorization: Optional[str] = Header(default=None)):
+    central_auth(authorization)
+    if not re.fullmatch(r"[a-f0-9]{48}", key):
+        raise HTTPException(status_code=400, detail="Clave inválida")
+    # La función oficial de dibujo permanece literalmente igual.
+    try:
+        return central_renderer().emitir(key, pedido.model_dump(), lambda p, path: generar_pdf_archivo(PedidoPDF(**p), path))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="Reserva o PDF oficial no verificable") from exc
+
+@app.on_event('startup')
+def restore_historical():
+    if not CENTRAL_REQUIRED:return
+    central_renderer()
+    root=CENTRAL_ROOT.parent; target=root/'historico.tar.xz'
+    expected=os.getenv('BOLADO_HISTORICO_SHA256','')
+    if not re.fullmatch('[a-f0-9]{64}',expected):raise RuntimeError('Falta huella de histórico')
+    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest()==expected:return
+    secret=os.getenv('BOLADO_RENDER_SECRET','')
+    if len(secret)<48:raise RuntimeError('Falta acceso de servicio')
+    req=urllib.request.Request('https://bolado-360.onrender.com/interno/migracion84',headers={'Authorization':'Bearer '+secret})
+    tmp=root/'historico.tar.xz.partial'
+    with urllib.request.urlopen(req,timeout=60) as res, open(tmp,'wb') as f:
+        shutil.copyfileobj(res,f);f.flush();os.fsync(f.fileno())
+    if hashlib.sha256(tmp.read_bytes()).hexdigest()!=expected:raise RuntimeError('Histórico no coincide con copia verificada')
+    with tarfile.open(tmp,'r:xz') as tar:
+        members=tar.getmembers()
+        if not members or any(not x.isfile() or Path(x.name).name!=x.name or not x.name.endswith('.pdf') for x in members):raise RuntimeError('Archivo de histórico no válido')
+    os.replace(tmp,target)
