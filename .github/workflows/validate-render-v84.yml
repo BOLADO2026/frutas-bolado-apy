@@ -1,0 +1,17 @@
+name: Validar generador oficial V8.4
+on:
+  push:
+    branches: [v84-central-render]
+permissions:
+  contents: read
+jobs:
+  pdf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python prueba_central.py && python prueba_render_real.py
