@@ -283,7 +283,7 @@ def descargar(filename: str):
     safe_name = Path(filename).name
     if safe_name != filename or not safe_name.endswith(".pdf"):
         raise HTTPException(status_code=404, detail="Archivo no encontrado")
-    if re.fullmatch('[a-f0-9]{48}\.pdf',safe_name) and (CENTRAL_ROOT/(safe_name+'.xz')).is_file():
+    if re.fullmatch(r'[a-f0-9]{48}\.pdf',safe_name) and (CENTRAL_ROOT/(safe_name+'.xz')).is_file():
         data=central_renderer().read(safe_name[:-4])
         return Response(data,media_type='application/pdf',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(safe_name)})
     durable = CENTRAL_ROOT / safe_name
@@ -371,7 +371,7 @@ def central_lot(data:LoteCentral, authorization: Optional[str] = Header(default=
         opened=[]
         for name in payload['archivos']:
             source=CENTRAL_ROOT/name
-            if re.fullmatch('[a-f0-9]{48}\.pdf',name) and (CENTRAL_ROOT/(name+'.xz')).is_file():raw=renderer.read(name[:-4])
+            if re.fullmatch(r'[a-f0-9]{48}\.pdf',name) and (CENTRAL_ROOT/(name+'.xz')).is_file():raw=renderer.read(name[:-4])
             elif source.is_file():raw=source.read_bytes()
             else:
                 with tarfile.open(CENTRAL_ROOT.parent/'historico.tar.xz','r:xz') as tar:
