@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 import tempfile
 import os, hmac, re, tarfile, hashlib, urllib.request, shutil
+from urllib.parse import quote
 from render_idempotente import Renderer
 
 from reportlab.pdfgen import canvas
@@ -282,6 +283,9 @@ def descargar(filename: str):
     safe_name = Path(filename).name
     if safe_name != filename or not safe_name.endswith(".pdf"):
         raise HTTPException(status_code=404, detail="Archivo no encontrado")
+    if re.fullmatch('[a-f0-9]{48}\.pdf',safe_name) and (CENTRAL_ROOT/(safe_name+'.xz')).is_file():
+        data=central_renderer().read(safe_name[:-4])
+        return Response(data,media_type='application/pdf',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(safe_name)})
     durable = CENTRAL_ROOT / safe_name
     file_path = durable if durable.is_file() else OUTPUT_DIR / safe_name
 
@@ -294,7 +298,7 @@ def descargar(filename: str):
                 if member and member.isfile() and member.size <= 60*1024*1024:
                     f = t.extractfile(member)
                     if f is not None:
-                        return Response(f.read(), media_type='application/pdf', headers={'Content-Disposition': f'attachment; filename="{safe_name}"'})
+                        return Response(f.read(), media_type='application/pdf', headers={'Content-Disposition': "attachment; filename*=UTF-8''"+quote(safe_name)})
         raise HTTPException(status_code=404, detail="Archivo no encontrado")
 
     return FileResponse(
@@ -347,3 +351,37 @@ def restore_historical():
         members=tar.getmembers()
         if not members or any(not x.isfile() or Path(x.name).name!=x.name or not x.name.endswith('.pdf') for x in members):raise RuntimeError('Archivo de histórico no válido')
     os.replace(tmp,target)
+
+class LoteCentral(BaseModel):
+    archivos: List[str]
+
+@app.post('/central/lote')
+def central_lot(data:LoteCentral, authorization: Optional[str] = Header(default=None)):
+    central_auth(authorization)
+    if not 1<=len(data.archivos)<=20 or len(set(data.archivos))!=len(data.archivos):
+        raise HTTPException(400,'Lote inválido o repetido')
+    renderer=central_renderer()
+    for name in data.archivos:
+        if name!=Path(name).name or not name.endswith('.pdf'):raise HTTPException(400,'Archivo inválido')
+    # El lote es una agrupación de archivos ya existentes, no una emisión nueva.
+    key=hashlib.sha256(json.dumps(['lote',data.archivos],ensure_ascii=False).encode()).hexdigest()[:48]
+    def merge(payload,path):
+        import io
+        writer=PdfWriter()
+        opened=[]
+        for name in payload['archivos']:
+            source=CENTRAL_ROOT/name
+            if re.fullmatch('[a-f0-9]{48}\.pdf',name) and (CENTRAL_ROOT/(name+'.xz')).is_file():raw=renderer.read(name[:-4])
+            elif source.is_file():raw=source.read_bytes()
+            else:
+                with tarfile.open(CENTRAL_ROOT.parent/'historico.tar.xz','r:xz') as tar:
+                    member=tar.getmember(name)
+                    if not member.isfile() or member.size>60*1024*1024:raise ValueError('Histórico inválido')
+                    raw=tar.extractfile(member).read()
+            stream=io.BytesIO(raw);opened.append(stream)
+            for page in PdfReader(stream).pages:writer.add_page(page)
+        with open(path,'wb') as f:writer.write(f)
+    result=renderer.emitir(key,data.model_dump(),merge)
+    if result.get('estado')=='GENERADO':
+        result['download_url']=BASE_URL+'/descargar/'+result['filename'];result['total_pedidos']=len(data.archivos)
+    return result
