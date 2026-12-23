@@ -10,6 +10,7 @@ import tempfile
 import os, hmac, re, tarfile, hashlib, urllib.request, shutil
 from urllib.parse import quote
 from render_idempotente import Renderer
+from marcajes86 import draw_article, layout, ARTICLE_WIDTH
 
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
@@ -89,6 +90,18 @@ def validar_base():
         raise HTTPException(status_code=500, detail="No existe mapa de coordenadas")
 
 
+def marcaje_v2():
+    # Activar únicamente tras aprobación de dirección. La ruta anterior permanece.
+    return os.getenv("BOLADO_MARCAJES_V2","0") == "1"
+
+def validar_marcaje(pedido):
+    if not marcaje_v2():return
+    if not 1<=len(pedido.lineas)<=140 or len(pedido.observaciones or [])>3:
+        raise HTTPException(400,detail="Líneas u observaciones fuera de límites")
+    for idx,linea in enumerate(pedido.lineas,1):
+        try:layout(linea.articulo or "")
+        except ValueError as exc:raise HTTPException(400,detail=f"Línea {idx}: {exc}") from exc
+
 def generar_pdf_archivo(pedido: PedidoPDF, output_path: Path):
     validar_base()
     coord = cargar_coord()
@@ -131,8 +144,11 @@ def generar_pdf_archivo(pedido: PedidoPDF, output_path: Path):
         for idx, linea in enumerate(pagina_lineas):
             y = float(coord["LINEA_INICIAL_Y"]) - (idx * float(coord["SALTO_LINEA"]))
 
-            c.setFont("Helvetica-Bold", 7.35)
-            c.drawString(float(coord["ARTICULO_X"]), y, linea.articulo or "")
+            if marcaje_v2():
+                draw_article(c, float(coord["ARTICULO_X"]), y, linea.articulo or "")
+            else:
+                c.setFont("Helvetica-Bold", 7.35)
+                c.drawString(float(coord["ARTICULO_X"]), y, linea.articulo or "")
 
             c.setFont("Helvetica-Bold", 7.35)
             c.drawString(float(coord["BULTOS_X"]), y, linea.bultos or "")
@@ -326,9 +342,13 @@ def central_emit(key: str, pedido: PedidoPDF, authorization: Optional[str] = Hea
     central_auth(authorization)
     if not re.fullmatch(r"[a-f0-9]{48}", key):
         raise HTTPException(status_code=400, detail="Clave inválida")
-    # La función oficial de dibujo permanece literalmente igual.
+    # No revalidar el diseño de PDFs existentes: mismo hash, mismos bytes.
+    # El adaptador compara el payload y nunca reemite reservas previas.
+    renderer=central_renderer()
+    if renderer.consultar(key).get("estado")=="NO LOCALIZADO":
+        validar_marcaje(pedido)
     try:
-        return central_renderer().emitir(key, pedido.model_dump(), lambda p, path: generar_pdf_archivo(PedidoPDF(**p), path))
+        return renderer.emitir(key, pedido.model_dump(), lambda p, path: generar_pdf_archivo(PedidoPDF(**p), path))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="Reserva o PDF oficial no verificable") from exc
 

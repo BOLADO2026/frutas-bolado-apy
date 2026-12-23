@@ -1,0 +1,4 @@
+# INC-047 — emisor candidato
+Base exacta de producción bec8cfca916487ae40ec89ae89dc5d76795b2b2e. No fusionar ni desplegar sin autorización.
+BOLADO_MARCAJES_V2=0 (por defecto) conserva salida anterior. Activar sólo en circuito aprobado; catálogo exacto de 216 artículos verificado por SHA-256, sin equivalencias por similitud. El prefijo de código delimitado no se interpreta como artículo. Cada marca queda en la misma columna. Si no cabe, se rechaza antes de reservar; nunca se trunca ni invade cantidades.
+Pruebas locales: prueba_render_real.py, prueba_central.py y prueba_inc047.py, con datos ficticios y ruta temporal. Se comprueba paginación, acceso, hash, persistencia, idempotencia, marcas, las 216 entradas y conservación del PDF histórico al cambiar el flag. La integración con el núcleo candidato se verifica mediante ASGI en memoria y base temporal; no se usa el registro de producción. 
