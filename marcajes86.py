@@ -1,4 +1,4 @@
-"""Marcaje de compra validado el 22/12/2026; catálogo exacto, sin inferencias."""
+"""Marcaje de compra validado el 22/12/2026; catálogo verificado y equivalencias explícitas INC-049."""
 import hashlib
 import json
 import os
@@ -37,18 +37,51 @@ LOOKUP = {normalize(k): v for k,v in MASTER.items()}
 if len(LOOKUP)!=len(MASTER) or set(LOOKUP.values())-CLASSES:
     raise RuntimeError('Listado maestro de marcajes inválido o anterior al 22/12/2026: configurar BOLADO_MARCAJES_MASTER con el catálogo validado')
 
-def classification(article):
+# Equivalencias de nomenclatura, no modificaciones de clasificación.
+ALIASES = {}
+def register(target, *variants):
+    if target not in MASTER: raise RuntimeError(f'Destino inexistente: {target}')
+    for variant in variants:
+        k=normalize(variant)
+        if k in LOOKUP and k != normalize(target): raise RuntimeError(f'Colisión maestro: {variant}')
+        if k in ALIASES and ALIASES[k]!=target: raise RuntimeError(f'Alias ambiguo: {variant}')
+        ALIASES[k]=target
+
+register('ARÁNDANO BANDEJA','BANDEJA ARANDANO','BANDEJA DE ARÁNDANOS','ARÁNDANOS BANDEJA','ARANDANO EN BANDEJA','BANDEJA DE ARÁNDANO')
+register('ARÁNDANO DE 1 KILO','ARÁNDANO 1 KG','ARÁNDANO 1KG','ARÁNDANOS 1 KILO')
+register('FRAMBUESA','FRAMBUESAS FRESCAS','FRAMBUESA FRESCA','FRAMBUESAS')
+register('MORA','MORAS FRESCAS','MORA FRESCA','MORAS')
+register('MEZCLUM CORCHO','MEZCLUM HERBAL MIX CORCHO 1KG','MEZCLUM HERBAL MIX CORCHO','MEZCLUM CORCHO 1 KG','MEZCLUM CORCHO 1KG')
+register('ROMERO','ROMERO FRESCO MANOJO','ROMERO FRESCO','ROMERO EN MANOJO','ROMERO MANOJO')
+register('TOMILLO','TOMILLO FRESCO','TOMILLO FRESCO MANOJO','TOMILLO EN MANOJO')
+register('SETA SHIITAKE','SETA SHITAKE','SHIITAKE','SETAS SHIITAKE')
+register('CHAMPIÑÓN PORTOBELLO','CHAMPIÑÓN ENTERO PORTOBELLO 1K','CHAMPIÑÓN ENTERO PORTOBELLO 1 KG','CHAMPIÑONES PORTOBELLO')
+register('CANÓNIGO','CANONIGOS BOLSA 100G','CANÓNIGOS','CANONIGOS BOLSA 100 G')
+register('GERMINADO GUISANTE','MICROGARDEN GUISANTE GERMINARTE','GERMINADO DE GUISANTES','GERMINADOS DE GUISANTES')
+for target in MASTER:
+    if target.startswith('GERMINADO ') and not target.endswith(' GRANEL'):
+        species=target.removeprefix('GERMINADO ')
+        register(target,'GERMINADO DE '+species,'GERMINADOS DE '+species)
+NAMES={normalize(k):k for k in MASTER}
+def resolve(article):
     base=strip_mark(article).rstrip('* ').strip()
-    exact=LOOKUP.get(normalize(base))
-    if exact is not None:return exact
-    # Code as a separately delimited field is not a product synonym.
+    candidates=[base]
     code,sep,name=base.partition(' - ')
-    if sep and re.fullmatch(r'[A-Z0-9/#._-]{1,30}',code):return LOOKUP.get(normalize(name))
-    return None
+    if sep and re.fullmatch(r'[A-Z0-9/#._-]{1,30}',code):candidates.append(name)
+    for value in candidates:
+        key=normalize(value)
+        if key in NAMES:return NAMES[key],LOOKUP[key],'exacta'
+        if key in ALIASES:
+            target=ALIASES[key]
+            return target,MASTER[target],'equivalencia'
+    return base,None,'sin_correspondencia'
+
+def classification(article):
+    return resolve(article)[1]
 
 def ambiguous(article):
     key = normalize(strip_mark(article).rstrip('* ').strip())
-    return bool(key and key not in LOOKUP and any(k.startswith(key+' ') or key.startswith(k+' ') for k in LOOKUP))
+    return bool(key and classification(article) is None and any(k.startswith(key+' ') or key.startswith(k+' ') for k in LOOKUP))
 
 def mark(article):
     base = strip_mark(article)

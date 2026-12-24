@@ -14,4 +14,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python prueba_central.py && python prueba_render_real.py && python prueba_inc047.py
+      - run: python prueba_central.py && python prueba_render_real.py && python prueba_inc047.py && python prueba_marcajes_equivalencias.py
