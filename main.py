@@ -332,6 +332,12 @@ def central_emit(key: str, pedido: PedidoPDF, authorization: Optional[str] = Hea
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="Reserva o PDF oficial no verificable") from exc
 
+def sha256_file(path):
+    digest=hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''):digest.update(chunk)
+    return digest.hexdigest()
+
 @app.on_event('startup')
 def restore_historical():
     if not CENTRAL_REQUIRED:return
@@ -339,18 +345,38 @@ def restore_historical():
     root=CENTRAL_ROOT.parent; target=root/'historico.tar.xz'
     expected=os.getenv('BOLADO_HISTORICO_SHA256','')
     if not re.fullmatch('[a-f0-9]{64}',expected):raise RuntimeError('Falta huella de histórico')
-    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest()==expected:return
-    secret=os.getenv('BOLADO_RENDER_SECRET','')
-    if len(secret)<48:raise RuntimeError('Falta acceso de servicio')
-    req=urllib.request.Request('https://bolado-360.onrender.com/interno/migracion84',headers={'Authorization':'Bearer '+secret})
-    tmp=root/'historico.tar.xz.partial'
-    with urllib.request.urlopen(req,timeout=60) as res, open(tmp,'wb') as f:
-        shutil.copyfileobj(res,f);f.flush();os.fsync(f.fileno())
-    if hashlib.sha256(tmp.read_bytes()).hexdigest()!=expected:raise RuntimeError('Histórico no coincide con copia verificada')
-    with tarfile.open(tmp,'r:xz') as tar:
-        members=tar.getmembers()
-        if not members or any(not x.isfile() or Path(x.name).name!=x.name or not x.name.endswith('.pdf') for x in members):raise RuntimeError('Archivo de histórico no válido')
-    os.replace(tmp,target)
+    if target.is_file() and sha256_file(target)==expected:return
+    # In independent mode, never request the principal: the verified backup
+    # resides in a separate read-only mount (or is preseeded on our disk).
+    independent=os.getenv('BOLADO_HISTORICO_INDEPENDIENTE')=='1'
+    source=os.getenv('BOLADO_HISTORICO_BACKUP','')
+    fd,name=tempfile.mkstemp(prefix='historico-',suffix='.partial',dir=root)
+    tmp=Path(name)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            if source:
+                backup=Path(source)
+                if not backup.is_absolute() or backup.is_symlink() or not backup.is_file() or backup.resolve()==target.resolve() or (independent and backup.resolve().is_relative_to(root.resolve())):
+                    raise RuntimeError('Respaldo histórico independiente no válido')
+                with backup.open('rb') as res:shutil.copyfileobj(res,f)
+            elif independent:
+                raise RuntimeError('Falta respaldo histórico independiente verificado')
+            else:
+                secret=os.getenv('BOLADO_RENDER_SECRET','')
+                if len(secret)<48:raise RuntimeError('Falta acceso de servicio')
+                req=urllib.request.Request('https://bolado-360.onrender.com/interno/migracion84',headers={'Authorization':'Bearer '+secret})
+                with urllib.request.urlopen(req,timeout=60) as res:shutil.copyfileobj(res,f)
+            f.flush();os.fsync(f.fileno())
+        if sha256_file(tmp)!=expected:raise RuntimeError('Histórico no coincide con copia verificada')
+        with tarfile.open(tmp,'r:xz') as tar:
+            members=tar.getmembers()
+            if not members or any(not x.isfile() or Path(x.name).name!=x.name or not x.name.endswith('.pdf') for x in members):raise RuntimeError('Archivo de histórico no válido')
+        os.replace(tmp,target)
+        fd=os.open(root,os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 class LoteCentral(BaseModel):
     archivos: List[str]

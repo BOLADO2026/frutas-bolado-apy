@@ -1,0 +1,18 @@
+name: Historico PDF independiente - solo Docker
+on:
+  push:
+    branches: [pruebas/alta-disponibilidad-historico]
+permissions:
+  contents: read
+jobs:
+  historical:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -f Dockerfile.historico -t historico-fixture .
+      - run: docker volume create historico-fixture-datos && docker volume create historico-fixture-respaldo
+      - run: docker run --rm --network none -e BOLADO_CENTRAL_REQUIRED=1 -e BOLADO_RENDER_SECRET=fixture-only-12345678901234567890123456789012345678901234567890 -v historico-fixture-datos:/datos -v historico-fixture-respaldo:/respaldo historico-fixture python prueba_historico_independiente.py
+      - if: always()
+        run: docker volume rm -f historico-fixture-datos historico-fixture-respaldo || true
