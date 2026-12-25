@@ -1,0 +1,30 @@
+name: Validar API PDF en Docker sin despliegue
+on:
+  push:
+    branches: [pruebas/validacion-maestro-contratos]
+permissions:
+  contents: read
+jobs:
+  contrato:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Construir imagen aislada de prueba
+        run: |
+          ctx=$(mktemp -d)
+          cp requirements.txt main.py render_idempotente.py prueba_central.py "$ctx/"
+          cp -r PLANTILLA COORDENADAS "$ctx/"
+          cat > "$ctx/Dockerfile" <<'EOF'
+          FROM python:3.12-slim
+          WORKDIR /app
+          COPY requirements.txt .
+          RUN pip install --no-cache-dir -r requirements.txt
+          COPY . .
+          EOF
+          docker build -t bolado-api-contrato "$ctx"
+      - name: Validar idempotencia y plantilla sin red
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges bolado-api-contrato python prueba_central.py
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges bolado-api-contrato python -c "import main; assert main.health()=={'ok':True,'plantilla':True,'coordenadas':True}; print('Plantilla y coordenadas presentes')"
