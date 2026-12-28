@@ -98,19 +98,42 @@ def generar_pdf_archivo(pedido: PedidoPDF, output_path: Path):
     if not pedido.lineas:
         raise HTTPException(status_code=400, detail="Pedido sin líneas")
 
-    observaciones = pedido.observaciones or []
-
-    if len(observaciones) > 3:
+    observaciones = list(pedido.observaciones or [])
+    # La fecha ausente es distinta de una fecha errónea. La validación y el
+    # régimen provisional son responsabilidad del registro autenticado.
+    # El renderizador preserva exactamente la plantilla y sus coordenadas V3.
+    fecha_vacia = pedido.fecha_entrega == ""
+    aviso = "REVISAR FECHA DE ENTREGA"
+    if fecha_vacia:
+        if len(observaciones) > 5:
+            raise HTTPException(status_code=400, detail="Máximo 5 observaciones de revisión de fecha")
+        if not any(re.search(r'\bREVISAR FECHA DE ENTREGA\b', o, re.I) for o in observaciones):
+            if len(observaciones) >= 5:
+                raise HTTPException(status_code=400, detail="Aviso de fecha no verificable")
+            observaciones.append(aviso)
+    elif len(observaciones) > 3:
         raise HTTPException(status_code=400, detail="Máximo 3 líneas de observaciones")
 
+    extra = []
+    if len(observaciones) > 3:
+        # Todas las instrucciones sobreviven. El aviso aparece en cada hoja
+        # de artículos; la continuación no contiene artículos ni cantidades.
+        idx = next(i for i, o in enumerate(observaciones) if re.search(r'\bREVISAR FECHA DE ENTREGA\b', o, re.I))
+        notice = observaciones[idx]
+        resto = observaciones[:idx] + observaciones[idx+1:]
+        observaciones = [notice] + resto[:2]
+        extra = [aviso] + resto[2:]
+
     paginas = [
-        pedido.lineas[i:i + max_lineas]
+        (pedido.lineas[i:i + max_lineas], observaciones)
         for i in range(0, len(pedido.lineas), max_lineas)
     ]
+    if extra:
+        paginas.append(([], extra))
 
     writer = PdfWriter()
 
-    for pagina_lineas in paginas:
+    for pagina_lineas, observaciones_pagina in paginas:
         overlay_tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
         overlay_path = Path(overlay_tmp.name)
         overlay_tmp.close()
@@ -148,16 +171,17 @@ def generar_pdf_archivo(pedido: PedidoPDF, output_path: Path):
         ]
 
         c.setFont("Helvetica-Bold", 7.8)
-        for obs, keys in zip(observaciones, obs_coords):
+        for obs, keys in zip(observaciones_pagina, obs_coords):
             x_key, y_key = keys
             c.drawString(float(coord[x_key]), float(coord[y_key]), obs)
 
-        c.setFont("Helvetica-Bold", 8.5)
-        c.drawString(
-            float(coord["FECHA_ENTREGA_X"]),
-            float(coord["FECHA_ENTREGA_Y"]),
-            pedido.fecha_entrega
-        )
+        if pedido.fecha_entrega:
+            c.setFont("Helvetica-Bold", 8.5)
+            c.drawString(
+                float(coord["FECHA_ENTREGA_X"]),
+                float(coord["FECHA_ENTREGA_Y"]),
+                pedido.fecha_entrega
+            )
 
         c.setFont("Helvetica", 7.8)
         c.drawString(
@@ -326,7 +350,7 @@ def central_emit(key: str, pedido: PedidoPDF, authorization: Optional[str] = Hea
     central_auth(authorization)
     if not re.fullmatch(r"[a-f0-9]{48}", key):
         raise HTTPException(status_code=400, detail="Clave inválida")
-    # La función oficial de dibujo permanece literalmente igual.
+    # Plantilla y coordenadas oficiales: la ausencia de fecha se representa sin tinta.
     try:
         return central_renderer().emitir(key, pedido.model_dump(), lambda p, path: generar_pdf_archivo(PedidoPDF(**p), path))
     except ValueError as exc:
