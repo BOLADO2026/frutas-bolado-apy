@@ -8,10 +8,15 @@ import main
 from main import PedidoPDF, LineaPedido, LoteCentral, central_emit, central_lot, descargar
 NOTICE='REVISAR FECHA DE ENTREGA'
 def text_at(page,x,y):
-    texts=[]
-    def visit(s,cm,tm,font,size):
-        if abs(tm[4]-float(x))<0.1 and abs(tm[5]-float(y))<0.1 and s.strip(): texts.append(s.strip())
-    page.extract_text(visitor_text=visit)
+    # Medir Tm justo ANTES de Tj: visitor_text de PyPDF2 notifica después
+    # de T* y devuelve la línea siguiente, no el punto de impresión.
+    from PyPDF2.generic import ContentStream
+    texts=[]; at=None
+    for operands, operator in ContentStream(page.get_contents(), page.pdf).operations:
+        if operator == b'BT': at=None
+        elif operator == b'Tm': at=(float(operands[4]),float(operands[5]))
+        elif operator == b'Tj' and at and abs(at[0]-float(x))<0.1 and abs(at[1]-float(y))<0.1:
+            if str(operands[0]).strip(): texts.append(str(operands[0]))
     return texts
 with tempfile.TemporaryDirectory() as t, patch.object(main.os.path,'ismount',return_value=True):
     main.CENTRAL_ROOT=Path(t)/'pdfs'
@@ -33,7 +38,7 @@ with tempfile.TemporaryDirectory() as t, patch.object(main.os.path,'ismount',ret
         assert len(pages)==(2 if i==0 else 1)
         txt=pages[0].extract_text()
         assert 'PERA DE ENSAYO' in txt and '2 KG' in txt and '1,20' in txt
-        assert bool(text_at(pages[0],coord['FECHA_ENTREGA_X'],coord['FECHA_ENTREGA_Y']))==bool(d)
+        assert text_at(pages[0],coord['FECHA_ENTREGA_X'],coord['FECHA_ENTREGA_Y'])==([d] if d else []),(i,d,text_at(pages[0],coord['FECHA_ENTREGA_X'],coord['FECHA_ENTREGA_Y']))
         if i<5: assert txt.count(NOTICE)==1,txt
         else: assert NOTICE not in txt
         if i==0:
