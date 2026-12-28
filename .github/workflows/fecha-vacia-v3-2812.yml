@@ -1,0 +1,23 @@
+name: Fecha vacia V3 - render oficial aislado
+on:
+  push:
+    branches:
+      - pruebas/fecha-vacia-v3-conector-2812
+permissions:
+  contents: read
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir imagen de la API con dependencias exactas
+        run: |
+          docker build --progress=plain -t bolado-render-fecha-v3:pruebas -f - . <<'DOCKER'
+          FROM python:3.12-slim
+          WORKDIR /app
+          COPY requirements.txt .
+          RUN pip install --no-cache-dir -r requirements.txt
+          COPY . .
+          DOCKER
+      - name: Regresiones oficiales y prueba de 17 pedidos en red desactivada
+        run: docker run --rm --network none bolado-render-fecha-v3:pruebas sh -c 'python prueba_central.py && python prueba_render_real.py && python prueba_fecha_vacia_v3.py'
